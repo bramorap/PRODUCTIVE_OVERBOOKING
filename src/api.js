@@ -14,7 +14,9 @@ async function apiFetch(path, options = {}) {
   const json = await res.json()
   if (!res.ok) {
     const msg = json?.errors?.[0]?.detail || json?.error || `HTTP ${res.status}`
-    throw new Error(msg)
+    const err = new Error(msg)
+    err.status = res.status
+    throw err
   }
   return json
 }
@@ -41,7 +43,16 @@ async function fetchAllPages(path, params, config) {
     page++
   }
 
-  return { data: allData, included: allIncluded }
+  // Pagination without a stable sort can return the same record on two pages —
+  // dedupe by id so we never try to resolve (and delete) the same booking twice.
+  const seen = new Set()
+  const uniqueData = allData.filter(r => {
+    const key = `${r.type}:${r.id}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  return { data: uniqueData, included: allIncluded }
 }
 
 // Fetch work bookings for the given project within the date range.
@@ -177,7 +188,23 @@ export async function resolveOverbooking(config, workBooking, segments, opts = {
       `Please handle this manually in Productive.`
     )
   }
-  await deleteBooking(config, workBooking.id)
+  try {
+    await deleteBooking(config, workBooking.id)
+  } catch (err) {
+    if (err.status === 404) {
+      // Booking no longer exists (already resolved, edited or re-synced in Productive).
+      // Do NOT recreate segments — that could duplicate whatever replaced it.
+      if (opts.skipIfMissing) return 'missing'
+      const name = workBooking.service_name || `booking ${workBooking.id}`
+      const e = new Error(
+        `"${name}" (${workBooking.started_on} – ${workBooking.ended_on}) no longer exists in Productive ` +
+        `— it was probably already resolved or changed. Data has been refreshed, please check again.`
+      )
+      e.status = 404
+      throw e
+    }
+    throw err
+  }
   for (const seg of segments) {
     await createBooking(config, workBooking, seg.started_on, seg.ended_on, seg.hours_override)
   }

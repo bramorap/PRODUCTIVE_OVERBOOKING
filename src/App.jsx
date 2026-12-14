@@ -208,6 +208,7 @@ export default function App() {
       await loadData()
     } catch (err) {
       setError(err.message)
+      if (err.status === 404) { setResolveTarget(null); await loadData() }
     } finally {
       setResolving(false)
     }
@@ -253,13 +254,16 @@ export default function App() {
         return
       }
       setBulkProgress({ current: 0, total: toResolve.length, msg: `Resolving ${toResolve.length} booking(s)…` })
+      let missing = 0
       for (let i = 0; i < toResolve.length; i++) {
         setBulkProgress({ current: i + 1, total: toResolve.length, msg: `Resolving ${i + 1} / ${toResolve.length}…` })
         const wb = toResolve[i]
-        await resolveOverbooking(config, wb, computeSegments(wb, getTimeOffByDay(wb, allTimeOff)), { skipIfEmpty: true })
+        const r = await resolveOverbooking(config, wb, computeSegments(wb, getTimeOffByDay(wb, allTimeOff)), { skipIfEmpty: true, skipIfMissing: true })
+        if (r === 'missing') missing++
       }
       setBulkProgress(null)
-      showSuccess(`Done! Resolved ${toResolve.length} overbooked booking(s).`)
+      showSuccess(`Done! Resolved ${toResolve.length - missing} overbooked booking(s).` +
+        (missing ? ` Skipped ${missing} that no longer existed in Productive.` : ''))
       await loadData()
     } catch (err) {
       setBulkProgress(null)
